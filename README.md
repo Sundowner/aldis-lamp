@@ -66,6 +66,13 @@ stuck lit from an interrupted send.
   bridge writes for the key, and does nothing while the title field holds your
   own text.
 
+The words on the key come from the bridge, not from Stream Deck's own record:
+the app stores title text only for a title *you* typed, so a plugin's `setTitle`
+lasts until the app repaints the key from that (empty) record a moment after the
+key appears. Since 1.1.11 the bridge writes the title when the key appears and
+again as the page settles (+0.9 s, +2.5 s, +5 s), so the keys read the same
+after a Stream Deck restart, or a reboot, as they did before it.
+
 **Detect** in the inspector scans the Star Citizen config folders
 (`%LOCALAPPDATA%\Star Citizen`, `%USERPROFILE%\Stars Citizen`,
 `%APPDATA%\Star Citizen`) for `*.keys` / `client.cfg` files mentioning
@@ -184,6 +191,11 @@ context, so they never animate a key.
 - Morse timing feels wrong → check **WPM**; at 8 WPM a dot is 150 ms.
 - The lamp ends up lit after fiddling → press **Lamp off** or the **Stop**
   button.
+- Keys are blank after a Stream Deck restart → they should fill in within about
+  five seconds of the page opening. If they do not, look in `bridge.log`: no
+  appear handling at all means the bridge is not talking to the app, and an
+  appear with empty settings means the key lost its settings rather than its
+  label (drag the action onto the key again to recover).
 
 
 ## License

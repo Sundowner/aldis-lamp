@@ -908,7 +908,7 @@ namespace AldisLamp
                         }
                         if (message.Contains("ping"))
                             Send(stream, message, true);
-                        else if (message.Contains("\"keyDown\"") || message.Contains("\"keyUp\""))
+                        else if (appear || message.Contains("\"keyDown\"") || message.Contains("\"keyUp\""))
                             HandleDeckEvent(message, executor);
                     }
                 }
@@ -1176,7 +1176,8 @@ namespace AldisLamp
             bool lamp = message.Contains("\"action\":\"com.sundowner.aldislamp.lamp\"");
             bool stop = message.Contains("\"action\":\"com.sundowner.aldislamp.stop\"");
             if (!lamp && !stop) return;
-            if (!message.Contains("\"keyDown\"")) return; // releases need no work: taps cannot stick
+            bool appear = message.Contains("\"willAppear\"");
+            if (!appear && !message.Contains("\"keyDown\"")) return; // releases need no work: taps cannot stick
 
             if (stop)
             {
@@ -1195,6 +1196,27 @@ namespace AldisLamp
             string device = ExtractString(message, "\"device\":\"");
             if (key.Length == 0) key = "l";
             if (mode.Length == 0) mode = "phrase";
+
+            if (appear)
+            {
+                // Stream Deck does not keep a title a plugin sets: the profile
+                // holds title text only for titles the person typed, and these
+                // keys have none, so every restart leaves them blank until the
+                // inspector happens to be opened. Say here what the inspector
+                // would say, and say it again once the app has finished drawing
+                // the key - it repaints from its own record a moment later.
+                string title = ExtractString(settings, "\"Title\":\"");
+                if (title.Length == 0)
+                    title = AutoTitle(mode, text, wpm,
+                        settings.IndexOf("\"wpmInTitle\":true", StringComparison.Ordinal) >= 0);
+                if (title.Length > 0)
+                {
+                    Logger.Write("Label for [" + ShortId(context) + "]: \"" + title + "\"");
+                    Retitle(context, device, LampAction, title);
+                    RetitleAgain(context, device, LampAction, title);
+                }
+                return;
+            }
 
             int estimate = LampExecutor.EstimateMs(mode, text, wpm);
             Logger.Write("Deck press [" + StreamDeckClient.ShortId(context) + "]: mode=" + mode +
@@ -1228,6 +1250,67 @@ namespace AldisLamp
         {
             if (context.Length == 0) return;
             SendToApp("{\"event\":\"showAlert\",\"context\":\"" + Escape(context) + "\"}");
+        }
+
+        // Write the words on the key. A property inspector is not allowed to
+        // send this itself, which is why it asks the bridge to do it.
+        public static bool Retitle(string context, string device, string action, string title)
+        {
+            if (context.Length == 0) return false;
+            return SendToApp("{\"event\":\"setTitle\",\"action\":\"" + Escape(action) +
+                "\",\"context\":\"" + Escape(context) + "\",\"device\":\"" + Escape(device) +
+                "\",\"payload\":{\"title\":\"" + Escape(title) + "\",\"target\":\"action\"}}");
+        }
+
+        // Stream Deck does not keep a title a plugin sets: the profile holds
+        // title text only for titles the person typed, and these keys have
+        // none. So the words survive only as long as nothing redraws the key,
+        // and the app paints its own empty version a moment after willAppear.
+        // Repeat the wording while the page settles; stop if the link goes.
+        private static void RetitleAgain(string context, string device, string action, string title)
+        {
+            Thread t = new Thread(delegate ()
+            {
+                int[] waits = new int[] { 900, 1600, 2500 };
+                for (int n = 0; n < waits.Length; n++)
+                {
+                    Thread.Sleep(waits[n]);
+                    if (!Retitle(context, device, action, title)) return;
+                }
+                // Said once per run; the per-key record is the appear itself.
+                if (Interlocked.Increment(ref retitled) == 1)
+                    Logger.Write("Labels re-pushed for [" + ShortId(context) + "] as the page settled.");
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        private static int retitled;
+
+        // The wording the property inspector uses when a key has no title of its
+        // own, kept in step with it so a key reads the same before a restart as
+        // after one: first two words of the phrase, never cut mid-word.
+        private static string AutoTitle(string mode, string text, int wpm, bool wpmInTitle)
+        {
+            // Same glyphs the inspector uses, so the key says the same thing
+            // whichever of the two drew it.
+            if (mode == "dot") return "•";
+            if (mode == "dash") return "—";
+            if (mode == "on") return "ON";
+            if (mode == "off") return "OFF";
+            string[] words = (text ?? "").Trim().ToUpperInvariant()
+                .Split(new char[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0) return "";
+            string head = words.Length > 1 ? words[0] + " " + words[1] : words[0];
+            if (head.Length > 14)
+            {
+                string cut = head.Substring(0, 14);
+                int sp = cut.LastIndexOf(' ');
+                if (sp > 4) cut = cut.Substring(0, sp);
+                head = cut + "…";
+            }
+            else if (words.Length > 2) head += " …";
+            return "≡ " + head + (wpmInTitle ? " " + wpm + "w" : "");
         }
 
         // Minimal flat extractors for nested JSON (values are simple
@@ -1562,11 +1645,7 @@ namespace AldisLamp
                     }
                     else
                     {
-                        bool pushed = StreamDeckClient.SendToApp(
-                            "{\"event\":\"setTitle\",\"action\":\"" + StreamDeckClient.Escape(act) + "\"," +
-                            "\"context\":\"" + StreamDeckClient.Escape(ctx) + "\"," +
-                            "\"device\":\"" + StreamDeckClient.Escape(dev) + "\"," +
-                            "\"payload\":{\"title\":\"" + StreamDeckClient.Escape(ttl) + "\",\"target\":\"action\"}}");
+                        bool pushed = StreamDeckClient.Retitle(ctx, dev, act, ttl);
                         Logger.Write("Title push: \"" + (ttl.Length > 40 ? ttl.Substring(0, 40) : ttl) +
                             "\" " + (pushed ? "-> app" : "(no app link)"));
                     }
